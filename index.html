@@ -1,0 +1,472 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>ブロックス 3人プレイ オンライン</title>
+  <style>
+    body {
+      font-family: sans-serif;
+      text-align: center;
+      background-color: #f9f9f9;
+      margin: 0; padding: 20px;
+    }
+    h1 { color: #333; }
+    button {
+      padding: 10px 20px; font-size: 16px; margin: 5px;
+      cursor: pointer; border-radius: 5px; border: 1px solid #ccc;
+      background-color: #fff;
+    }
+    button:hover { background-color: #eee; }
+    input { padding: 10px; font-size: 16px; width: 150px; text-align: center; }
+    
+    #game-container {
+      display: flex; justify-content: center; gap: 30px; margin-top: 20px;
+      flex-wrap: wrap;
+    }
+    #board {
+      display: grid; grid-template-columns: repeat(20, 25px);
+      gap: 1px; background-color: #ccc; border: 2px solid #555;
+      width: max-content; height: max-content;
+    }
+    .cell {
+      width: 25px; height: 25px; background-color: #fff;
+      box-sizing: border-box; cursor: pointer;
+    }
+    
+    #controls {
+      display: flex; flex-direction: column; align-items: center; max-width: 400px;
+    }
+    #current-piece-preview {
+      display: grid; gap: 1px; margin: 10px 0;
+      min-width: 100px; min-height: 100px; justify-content: center; align-content: center;
+    }
+    .preview-cell { width: 20px; height: 20px; border: 1px solid #999; }
+    
+    #pieces-list {
+      display: flex; flex-wrap: wrap; gap: 8px; justify-content: center;
+      margin-top: 15px;
+    }
+    .mini-piece {
+      border: 2px solid transparent; cursor: pointer; padding: 2px;
+      display: grid; gap: 1px; background-color: #eaeaea; border-radius: 4px;
+    }
+    .mini-piece:hover { background-color: #d0d0d0; }
+    .mini-piece.selected { border-color: #333; background-color: #ffeb3b; }
+    
+    .status-text { font-size: 18px; margin-bottom: 10px; font-weight: bold; }
+    .color-0 { color: #f44336; } /* 赤 */
+    .color-1 { color: #2196f3; } /* 青 */
+    .color-2 { color: #4caf50; } /* 緑 */
+  </style>
+</head>
+<body>
+
+  <!-- スタート画面 -->
+  <div id="login-screen">
+    <h1>ブロックス 3人プレイ</h1>
+    <button id="btn-create">部屋を作る</button>
+    <br><br>
+    <input type="text" id="input-room" placeholder="部屋コード">
+    <button id="btn-join">部屋に入る</button>
+  </div>
+
+  <!-- 待機画面 -->
+  <div id="waiting-screen" style="display:none;">
+    <h1>部屋コード: <span id="display-room-code" style="color:blue;"></span></h1>
+    <p>このコードを友達に教えてください。</p>
+    <h2>プレイヤーを待っています... (<span id="player-count">0</span>/3)</h2>
+  </div>
+
+  <!-- ゲーム画面 -->
+  <div id="game-screen" style="display:none;">
+    <div id="info" class="status-text"></div>
+    <div id="game-container">
+      <!-- 盤面 -->
+      <div id="board"></div>
+      
+      <!-- 操作パネル -->
+      <div id="controls">
+        <h3>選択中のピース</h3>
+        <div id="current-piece-preview"></div>
+        <div>
+          <button id="btn-rot">回転 (90度)</button>
+          <button id="btn-flip">反転 (裏返し)</button>
+        </div>
+        <button id="btn-pass" style="background-color: #ff9800; color: white; margin-top: 10px;">パスする</button>
+        
+        <h3 style="margin-top: 20px;">残りピース (クリックで選択)</h3>
+        <div id="pieces-list"></div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Firebase v9 Web SDK (モジュラー版) -->
+  <script type="module">
+    import { initializeApp } from "https://www.gstatic.com/firebasejs/10.7.1/firebase-app.js";
+    import { getFirestore, doc, setDoc, getDoc, updateDoc, onSnapshot, arrayUnion } 
+      from "https://www.gstatic.com/firebasejs/10.7.1/firebase-firestore.js";
+
+    // あなたが用意したFirebase設定
+    const firebaseConfig = {
+      apiKey: "AIzaSyBDxujnAqjnaJVwiNXklNjnZJ_ngDzeyZI",
+      authDomain: "blox-289d8.firebaseapp.com",
+      projectId: "blox-289d8",
+      storageBucket: "blox-289d8.firebasestorage.app",
+      messagingSenderId: "88329812712",
+      appId: "1:88329812712:web:6e076e9ed6b91f389a275d"
+    };
+
+    const app = initializeApp(firebaseConfig);
+    const db = getFirestore(app);
+
+    // ==========================================
+    // ゲームデータとロジック
+    // ==========================================
+    const myUid = Math.random().toString(36).substring(2, 10); // 簡易的な固有ID
+    let currentRoomId = null;
+    let myPlayerIndex = -1; // 0:赤, 1:青, 2:緑
+    let gameState = null;
+    
+    let selectedPieceIndex = -1;
+    let currentCoords = []; // 選択中のピースの座標情報
+
+    const COLORS = ["#fff", "#f44336", "#2196f3", "#4caf50"]; // 空, 赤, 青, 緑
+    const START_POS = [[0,0], [0,19], [19,0]]; // 3人のスタート地点（角）
+
+    // ブロックスの全21ピース（アスキーアート風定義から座標配列へ変換）
+    const rawPieces = [
+      ["X"], ["XX"], ["XXX"], ["XX","X "], ["XXXX"], ["XXX","X  "], ["XXX"," X "], ["XX","XX"], ["XX"," XX"],
+      ["XXXXX"], ["XXXX","X   "], ["XXXX"," X  "], ["XXX","XX "], ["XXX"," X "," X "], ["XXX","X  ","X  "],
+      ["X X","XXX"], ["XX "," XX","  X"], ["XX "," X "," XX"], [" XX","XX "," X "], [" X ","XXX"," X "], ["XX   "," XXX "]
+    ];
+
+    function parsePiece(lines) {
+      let coords = [];
+      for(let r=0; r<lines.length; r++) {
+        for(let c=0; c<lines[r].length; c++) {
+          if(lines[r][c] === 'X') coords.push([r, c]);
+        }
+      }
+      return normalize(coords);
+    }
+    const piecesData = rawPieces.map(parsePiece);
+
+    // 座標の正規化（左上に寄せる）
+    function normalize(coords) {
+      let minR = Math.min(...coords.map(c => c[0]));
+      let minC = Math.min(...coords.map(c => c[1]));
+      return coords.map(([r, c]) => [r - minR, c - minC]);
+    }
+
+    // 回転・反転処理
+    function rotate(coords) { return normalize(coords.map(([r, c]) => [c, -r])); }
+    function flip(coords) { return normalize(coords.map(([r, c]) => [r, -c])); }
+
+    // ==========================================
+    // UI イベント
+    // ==========================================
+    document.getElementById("btn-create").onclick = createRoom;
+    document.getElementById("btn-join").onclick = () => {
+      const code = document.getElementById("input-room").value.trim().toUpperCase();
+      if(code) joinRoom(code);
+    };
+    document.getElementById("btn-rot").onclick = () => {
+      if(selectedPieceIndex !== -1) { currentCoords = rotate(currentCoords); renderCurrentPiecePreview(); }
+    };
+    document.getElementById("btn-flip").onclick = () => {
+      if(selectedPieceIndex !== -1) { currentCoords = flip(currentCoords); renderCurrentPiecePreview(); }
+    };
+    document.getElementById("btn-pass").onclick = passTurn;
+
+    // ==========================================
+    // Firebase ルーム管理
+    // ==========================================
+    async function createRoom() {
+      const roomId = Math.random().toString(36).substring(2, 6).toUpperCase(); // 4桁の部屋コード
+      const roomRef = doc(db, "rooms", roomId);
+      
+      const initialBoard = Array(20).fill(null).map(() => Array(20).fill(0));
+      const initialRemaining = [
+        Array.from({length: 21}, (_, i) => i), // P0(赤)の手持ち
+        Array.from({length: 21}, (_, i) => i), // P1(青)の手持ち
+        Array.from({length: 21}, (_, i) => i)  // P2(緑)の手持ち
+      ];
+      
+      await setDoc(roomRef, {
+        status: "waiting",
+        players: [myUid],
+        turn: 0,
+        board: JSON.stringify(initialBoard),
+        remaining: JSON.stringify(initialRemaining),
+        passed: [false, false, false]
+      });
+      joinRoom(roomId);
+    }
+
+    async function joinRoom(roomId) {
+      const roomRef = doc(db, "rooms", roomId);
+      const docSnap = await getDoc(roomRef);
+      if (!docSnap.exists()) { alert("部屋が見つかりません！"); return; }
+      
+      let data = docSnap.data();
+      if (data.status === "waiting" && !data.players.includes(myUid)) {
+        if (data.players.length >= 3) { alert("この部屋はすでに満室です。"); return; }
+        await updateDoc(roomRef, { players: arrayUnion(myUid) });
+      }
+      
+      currentRoomId = roomId;
+      document.getElementById("login-screen").style.display = "none";
+      document.getElementById("waiting-screen").style.display = "block";
+      document.getElementById("display-room-code").innerText = roomId;
+      
+      // リアルタイム同期の開始
+      onSnapshot(roomRef, (doc) => { handleStateChange(doc.data()); });
+    }
+
+    async function handleStateChange(data) {
+      gameState = {
+         ...data,
+         board: JSON.parse(data.board),
+         remaining: JSON.parse(data.remaining)
+      };
+      myPlayerIndex = gameState.players.indexOf(myUid);
+      
+      if (gameState.status === "waiting") {
+        document.getElementById("player-count").innerText = gameState.players.length;
+        // 3人揃ったらホスト（最初に作った人）がゲーム開始状態にする
+        if (gameState.players.length === 3 && myPlayerIndex === 0) {
+          await updateDoc(doc(db, "rooms", currentRoomId), { status: "playing" });
+        }
+      } else if (gameState.status === "playing") {
+        document.getElementById("waiting-screen").style.display = "none";
+        document.getElementById("game-screen").style.display = "block";
+        renderGame();
+      } else if (gameState.status === "finished") {
+        renderGame();
+        calculateAndShowScore();
+      }
+    }
+
+    // ==========================================
+    // 描画とゲームロジック
+    // ==========================================
+    function renderGame() {
+      const boardEl = document.getElementById("board");
+      boardEl.innerHTML = "";
+      
+      const pColorsStr = ["赤", "青", "緑"];
+      let infoHtml = `あなたは <span class="color-${myPlayerIndex}">プレイヤー ${myPlayerIndex + 1} (${pColorsStr[myPlayerIndex]})</span> です。<br>`;
+      
+      if(gameState.status === "finished") {
+        infoHtml += "<strong>ゲーム終了！</strong>";
+      } else if (gameState.turn === myPlayerIndex) {
+        infoHtml += "<strong>あなたの番です！ ピースを選んで盤面に置いてください。</strong>";
+      } else {
+        infoHtml += `プレイヤー ${gameState.turn + 1} (${pColorsStr[gameState.turn]}) の番を待っています...`;
+      }
+      document.getElementById("info").innerHTML = infoHtml;
+      
+      // 盤面の構築
+      for (let r=0; r<20; r++) {
+        for (let c=0; c<20; c++) {
+          let cell = document.createElement("div");
+          cell.className = "cell";
+          cell.id = `cell-${r}-${c}`;
+          cell.style.backgroundColor = COLORS[gameState.board[r][c]];
+          
+          if (gameState.turn === myPlayerIndex && gameState.status === "playing") {
+            cell.onmouseover = () => drawPreview(r, c);
+            cell.onclick = () => tryPlacePiece(r, c);
+          }
+          boardEl.appendChild(cell);
+        }
+      }
+      renderPiecesList();
+    }
+
+    function clearPreview() {
+      for(let r=0; r<20; r++) {
+        for(let c=0; c<20; c++) {
+           let el = document.getElementById(`cell-${r}-${c}`);
+           if(el) {
+              el.style.backgroundColor = COLORS[gameState.board[r][c]];
+              el.style.opacity = 1;
+           }
+        }
+      }
+    }
+
+    // 盤面上のホバープレビュー
+    function drawPreview(r, c) {
+      clearPreview();
+      if (selectedPieceIndex === -1) return;
+      
+      let valid = isValidPlacement(r, c, currentCoords, myPlayerIndex);
+      let color = valid ? COLORS[myPlayerIndex + 1] : "#999"; // 置けない場合はグレー
+      
+      currentCoords.forEach(([dr, dc]) => {
+        let nr = r + dr, nc = c + dc;
+        if (nr>=0 && nr<20 && nc>=0 && nc<20) {
+           let el = document.getElementById(`cell-${nr}-${nc}`);
+           if(el && gameState.board[nr][nc] === 0) {
+              el.style.backgroundColor = color;
+              el.style.opacity = 0.6;
+           }
+        }
+      });
+    }
+
+    // ★ 配置ルールの判定（ブロックスのコアロジック）
+    function isValidPlacement(startR, startC, coords, pid) {
+      const pVal = pid + 1;
+      let isFirstMove = true;
+      for(let i=0; i<20; i++) {
+        for(let j=0; j<20; j++) { if(gameState.board[i][j] === pVal) isFirstMove = false; }
+      }
+      
+      let touchesCorner = false;
+      let coversStart = false;
+      
+      for (let [dr, dc] of coords) {
+        let nr = startR + dr, nc = startC + dc;
+        if (nr < 0 || nr >= 20 || nc < 0 || nc >= 20) return false; // 盤面外
+        if (gameState.board[nr][nc] !== 0) return false; // すでに石がある
+        
+        // 辺の接触チェック（自分の石と辺で接してはいけない）
+        const adj = [[-1,0],[1,0],[0,-1],[0,1]];
+        for(let [ar, ac] of adj) {
+           let ar2 = nr+ar, ac2 = nc+ac;
+           if(ar2>=0 && ar2<20 && ac2>=0 && ac2<20 && gameState.board[ar2][ac2] === pVal) return false;
+        }
+        
+        if (isFirstMove) {
+           if (nr === START_POS[pid][0] && nc === START_POS[pid][1]) coversStart = true;
+        } else {
+           // 角の接触チェック（自分の石と角で接していなければならない）
+           const diag = [[-1,-1],[-1,1],[1,-1],[1,1]];
+           for(let [dr2, dc2] of diag) {
+              let r2 = nr+dr2, c2 = nc+dc2;
+              if(r2>=0 && r2<20 && c2>=0 && c2<20 && gameState.board[r2][c2] === pVal) touchesCorner = true;
+           }
+        }
+      }
+      return isFirstMove ? coversStart : touchesCorner;
+    }
+
+    // ピースを置く
+    async function tryPlacePiece(r, c) {
+      if (gameState.turn !== myPlayerIndex || selectedPieceIndex === -1) return;
+      if (!isValidPlacement(r, c, currentCoords, myPlayerIndex)) return; // ルール違反なら無視
+      
+      let newBoard = JSON.parse(JSON.stringify(gameState.board));
+      const pVal = myPlayerIndex + 1;
+      currentCoords.forEach(([dr, dc]) => { newBoard[r+dr][c+dc] = pVal; });
+      
+      let newRemaining = JSON.parse(JSON.stringify(gameState.remaining));
+      newRemaining[myPlayerIndex] = newRemaining[myPlayerIndex].filter(x => x !== selectedPieceIndex);
+      
+      let newPassed = [...gameState.passed];
+      newPassed[myPlayerIndex] = false; 
+      
+      selectedPieceIndex = -1; // 選択解除
+      document.getElementById("current-piece-preview").innerHTML = ""; // プレビュー消去
+      
+      await updateDoc(doc(db, "rooms", currentRoomId), {
+         board: JSON.stringify(newBoard),
+         remaining: JSON.stringify(newRemaining),
+         passed: newPassed,
+         turn: (myPlayerIndex + 1) % 3
+      });
+    }
+
+    // 手番をパスする
+    async function passTurn() {
+      if (gameState.turn !== myPlayerIndex) return;
+      let newPassed = [...gameState.passed];
+      newPassed[myPlayerIndex] = true;
+      
+      // 3人全員パスしたら終了
+      if (newPassed.every(p => p === true)) {
+        await updateDoc(doc(db, "rooms", currentRoomId), { status: "finished", passed: newPassed });
+        return;
+      }
+      
+      await updateDoc(doc(db, "rooms", currentRoomId), {
+         passed: newPassed, turn: (myPlayerIndex + 1) % 3
+      });
+    }
+
+    // 自分の残りピース一覧を描画
+    function renderPiecesList() {
+      const listEl = document.getElementById("pieces-list");
+      listEl.innerHTML = "";
+      
+      gameState.remaining[myPlayerIndex].forEach(idx => {
+        let pCoords = piecesData[idx];
+        let minDiv = document.createElement("div");
+        minDiv.className = "mini-piece" + (selectedPieceIndex === idx ? " selected" : "");
+        
+        // 5x5グリッドでミニチュアを描画
+        minDiv.style.gridTemplateColumns = "repeat(5, 10px)";
+        for(let r=0; r<5; r++){
+          for(let c=0; c<5; c++){
+             let cell = document.createElement("div");
+             if (pCoords.some(([pr, pc]) => pr===r && pc===c)) {
+                cell.style.backgroundColor = COLORS[myPlayerIndex + 1];
+             }
+             minDiv.appendChild(cell);
+          }
+        }
+        
+        minDiv.onclick = () => {
+          selectedPieceIndex = idx;
+          currentCoords = [...piecesData[idx]];
+          renderPiecesList(); // 枠線更新のため再描画
+          renderCurrentPiecePreview();
+        };
+        listEl.appendChild(minDiv);
+      });
+    }
+
+    // 操作パネルの選択中ピース拡大プレビュー
+    function renderCurrentPiecePreview() {
+      const el = document.getElementById("current-piece-preview");
+      el.innerHTML = "";
+      if(selectedPieceIndex === -1) return;
+      
+      let maxR = Math.max(...currentCoords.map(c=>c[0])) + 1;
+      let maxC = Math.max(...currentCoords.map(c=>c[1])) + 1;
+      
+      el.style.gridTemplateColumns = `repeat(${maxC}, 25px)`;
+      for(let r=0; r<maxR; r++){
+         for(let c=0; c<maxC; c++){
+            let cell = document.createElement("div");
+            cell.className = "preview-cell";
+            cell.style.borderColor = "transparent";
+            if(currentCoords.some(([pr,pc])=>pr===r && pc===c)) {
+               cell.style.backgroundColor = COLORS[myPlayerIndex + 1];
+               cell.style.borderColor = "#666";
+            }
+            el.appendChild(cell);
+         }
+      }
+    }
+
+    // スコア計算（置いたマスの数）
+    function calculateAndShowScore() {
+       let scores = [0, 0, 0];
+       for(let r=0; r<20; r++) {
+          for(let c=0; c<20; c++) {
+             let val = gameState.board[r][c];
+             if(val > 0) scores[val-1]++;
+          }
+       }
+       // 1回だけアラートを出すように遅延
+       setTimeout(() => {
+          alert(`ゲーム終了！\n赤: ${scores[0]}マス\n青: ${scores[1]}マス\n緑: ${scores[2]}マス`);
+       }, 500);
+    }
+  </script>
+</body>
+</html>
